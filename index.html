@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Memory Lane — 2D Photo Explorer</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Top HUD -->
+      <header class="hud-top">
+        <div class="hud-pill title-pill">
+          <span class="dot"></span>
+          <span>Memory Lane</span>
+        </div>
+        <div class="hud-controls">
+          <div class="hud-pill music-pill" title="Background Music">
+            <button id="music-toggle" class="music-toggle-btn" type="button" aria-label="Toggle music">
+              ♪
+            </button>
+            <input
+              id="volume-slider"
+              class="volume-slider"
+              type="range"
+              min="0"
+              max="1"
+              step="0.02"
+              value="0.4"
+              aria-label="Music volume"
+            />
+          </div>
+          <button id="album-btn" class="hud-btn" type="button" title="Open Photo Album (Tab)">
+            Album <span id="progress-count">0 / 0</span>
+          </button>
+          <label class="hud-btn primary-btn" title="Add your own photos into the world">
+            + Add Photos
+            <input id="photo-upload" type="file" accept="image/*" multiple hidden />
+          </label>
+        </div>
+      </header>
+
+      <!-- Zone banner -->
+      <div id="zone-banner" class="zone-banner hidden"></div>
+
+      <!-- Interaction prompt (desktop) -->
+      <div id="interact-prompt" class="interact-prompt hidden">
+        Press <kbd>E</kbd> or <kbd>Space</kbd> to view photo
+      </div>
+
+      <!-- Mobile Touch Controls -->
+      <div id="touch-controls" class="touch-controls">
+        <div id="joystick-zone" class="joystick-zone" aria-label="Move joystick">
+          <div class="joystick-base">
+            <div id="joystick-knob" class="joystick-knob"></div>
+          </div>
+        </div>
+        <button id="mobile-interact-btn" class="mobile-interact-btn hidden" type="button">
+          View Photo
+        </button>
+      </div>
+
+      <!-- Controls hint -->
+      <footer class="hud-bottom">
+        <span>Move: <kbd>WASD</kbd> / <kbd>Arrows</kbd> or Drag/Click</span>
+        <span>Inspect: <kbd>E</kbd> / <kbd>Space</kbd></span>
+        <span>Album: <kbd>Tab</kbd></span>
+      </footer>
+
+      <!-- Photo Viewer Modal -->
+      <div id="photo-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-backdrop"></div>
+        <div class="modal-card photo-card">
+          <button id="close-photo" class="close-btn" type="button" aria-label="Close">&times;</button>
+          <div class="polaroid-frame">
+            <img id="modal-img" alt="Discovered memory" />
+            <video id="modal-video" class="hidden" controls playsinline></video>
+          </div>
+          <div class="photo-meta">
+            <div class="photo-meta-top">
+              <span id="modal-zone" class="zone-tag"></span>
+              <span id="modal-date" class="date-tag"></span>
+            </div>
+            <h2 id="modal-title"></h2>
+            <p id="modal-caption"></p>
+            <div class="photo-actions">
+              <button id="prev-photo" class="nav-btn" type="button">&larr; Prev</button>
+              <span id="modal-index" class="index-label"></span>
+              <button id="next-photo" class="nav-btn" type="button">Next &rarr;</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Album Drawer / Modal -->
+      <div id="album-modal" class="modal hidden" role="dialog" aria-modal="true">
+        <div class="modal-backdrop"></div>
+        <div class="modal-card album-card">
+          <div class="album-header">
+            <div>
+              <h2>Photo Album</h2>
+              <p id="album-subtitle" class="album-subtitle">Explore the map to unlock all memories.</p>
+            </div>
+            <button id="close-album" class="close-btn" type="button" aria-label="Close">&times;</button>
+          </div>
+          <div id="album-grid" class="album-grid"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
