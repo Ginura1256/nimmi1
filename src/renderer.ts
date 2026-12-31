@@ -1,9 +1,16 @@
-import type { Particle, PhotoMemory, Player, WorldProp } from './types';
+import { drawNpc, drawNpcSpeech, type Npc } from './npcs';
+import { drawBench, drawCampfire, drawPine, drawTree, ForestSprites } from './scenery';
+import type { Boy, Particle, PhotoMemory, Player, WorldProp } from './types';
 import {
   getOceanStartX,
   getSandStartX,
   PATH_ROUTES,
   PIER_RECT,
+  PLAZA,
+  ROAD_WIDTH,
+  createForest,
+  distanceToRoad,
+  FOREST_DEPTH,
   TERRACE_RECT,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -14,7 +21,101 @@ interface Renderable {
   draw: (ctx: CanvasRenderingContext2D) => void;
 }
 
+interface RoadArt {
+  trails: Path2D;
+  edges: Path2D;
+  darkStones: Path2D;
+  lightStones: Path2D;
+  tufts: Path2D;
+}
+
+/** Builds the trail shapes once; they are only re-stroked each frame. */
+function buildRoadArt(): RoadArt {
+  const art: RoadArt = {
+    trails: new Path2D(),
+    edges: new Path2D(),
+    darkStones: new Path2D(),
+    lightStones: new Path2D(),
+    tufts: new Path2D(),
+  };
+  let seed = 7;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const half = ROAD_WIDTH / 2;
+
+  for (const route of PATH_ROUTES) {
+    route.forEach((p, i) => (i === 0 ? art.trails.moveTo(p.x, p.y) : art.trails.lineTo(p.x, p.y)));
+
+    for (let i = 1; i < route.length; i++) {
+      const a = route[i - 1];
+      const b = route[i];
+      const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const nx = -(b.y - a.y) / len;
+      const ny = (b.x - a.x) / len;
+
+      for (const side of [-1, 1]) {
+        // Uneven, worn edge
+        const r = 5 + rand() * 5;
+        const ex = b.x + nx * side * (half - 3);
+        const ey = b.y + ny * side * (half - 3);
+        art.edges.moveTo(ex + r, ey);
+        art.edges.arc(ex, ey, r, 0, Math.PI * 2);
+
+        // Grass tufts just outside the trail (skipped where another trail joins)
+        const off = half + 5 + rand() * 6;
+        const tx = b.x + nx * side * off;
+        const ty = b.y + ny * side * off;
+        if (rand() < 0.45 && distanceToRoad(tx, ty) > half + 2) {
+          art.tufts.moveTo(tx - 3, ty - 6);
+          art.tufts.lineTo(tx, ty);
+          art.tufts.lineTo(tx + 3, ty - 5);
+          art.tufts.moveTo(tx, ty);
+          art.tufts.lineTo(tx, ty - 8);
+        }
+      }
+
+      // Small stones embedded in the trail
+      if (rand() < 0.5) {
+        const off = (rand() * 2 - 1) * (half - 7);
+        const sx = b.x + nx * off;
+        const sy = b.y + ny * off;
+        const w = 2.5 + rand() * 3.5;
+        const stones = rand() < 0.5 ? art.darkStones : art.lightStones;
+        stones.moveTo(sx + w, sy);
+        stones.ellipse(sx, sy, w, w * 0.7, 0, 0, Math.PI * 2);
+      }
+    }
+  }
+  return art;
+}
+
+/** Shaded forest floor under the tree wall, one closed shape per side. */
+function buildForestFloor(): Path2D[] {
+  const reach = 6;
+  const left = new Path2D();
+  const top = new Path2D();
+  const bottom = new Path2D();
+  left.moveTo(0, 0);
+  for (let y = 0; y <= WORLD_HEIGHT; y += 20) left.lineTo(FOREST_DEPTH.left(y) + reach, y);
+  left.lineTo(0, WORLD_HEIGHT);
+  top.moveTo(0, 0);
+  bottom.moveTo(0, WORLD_HEIGHT);
+  for (let x = 0; x <= WORLD_WIDTH; x += 20) {
+    top.lineTo(x, FOREST_DEPTH.top(x) + reach);
+    bottom.lineTo(x, WORLD_HEIGHT - FOREST_DEPTH.bottom(x) - reach);
+  }
+  top.lineTo(WORLD_WIDTH, 0);
+  bottom.lineTo(WORLD_WIDTH, WORLD_HEIGHT);
+  return [left, top, bottom];
+}
+
 export class GameRenderer {
+  private readonly forest = createForest();
+  private readonly forestSprites = new ForestSprites();
+  private readonly forestFloor = buildForestFloor();
+  private readonly roads = buildRoadArt();
   private grassPattern: CanvasPattern | null = null;
   private dirtPattern: CanvasPattern | null = null;
   private sandPattern: CanvasPattern | null = null;
@@ -170,6 +271,8 @@ export class GameRenderer {
     camY: number,
     time: number,
     player: Player,
+    boy: Boy,
+    npcs: Npc[],
     props: WorldProp[],
     memories: PhotoMemory[],
     nearestMemory: PhotoMemory | null,
@@ -204,6 +307,18 @@ export class GameRenderer {
       });
     }
 
+    for (const plant of this.forest) {
+      if (
+        plant.x < camX - 80 ||
+        plant.x > camX + viewW + 80 ||
+        plant.y < camY - 30 ||
+        plant.y > camY + viewH + 150
+      ) {
+        continue;
+      }
+      renderables.push({ y: plant.y, draw: (c) => this.forestSprites.draw(c, plant) });
+    }
+
     for (const memory of memories) {
       renderables.push({
         y: memory.y,
@@ -216,10 +331,21 @@ export class GameRenderer {
       draw: (c) => this.drawPlayer(c, player, time),
     });
 
+    renderables.push({
+      y: boy.y,
+      draw: (c) => this.drawBoy(c, boy, time),
+    });
+
+    for (const npc of npcs) {
+      renderables.push({ y: npc.y, draw: (c) => drawNpc(c, npc, time) });
+    }
+
     renderables.sort((a, b) => a.y - b.y);
     for (const item of renderables) {
       item.draw(ctx);
     }
+
+    if (boy.state === 'giving') this.drawLetterHandover(ctx, boy, player);
 
     // Target click indicator
     if (player.targetPoint) {
@@ -250,6 +376,8 @@ export class GameRenderer {
     }
     ctx.globalAlpha = 1;
 
+    for (const npc of npcs) drawNpcSpeech(ctx, npc, camX, camX + viewW);
+
     ctx.restore();
 
     // Soft dusk atmospheric tint
@@ -277,7 +405,7 @@ export class GameRenderer {
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, viewW, viewH);
 
-    this.drawMiniMap(ctx, viewW, viewH, player, memories);
+    this.drawMiniMap(ctx, viewW, viewH, player, boy, memories, time);
   }
 
   private drawGround(
@@ -290,77 +418,76 @@ export class GameRenderer {
   ): void {
     ctx.fillStyle = this.grassPattern ?? '#3b6643';
     ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.fillStyle = '#1b3a24';
+    for (const side of this.forestFloor) ctx.fill(side);
   }
 
   private drawPaths(ctx: CanvasRenderingContext2D): void {
+    const { trails, edges, darkStones, lightStones, tufts } = this.roads;
+    const dirt = this.dirtPattern ?? '#9a7f5e';
+    const strokeTrails = (style: string | CanvasPattern, width: number) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.stroke(trails);
+    };
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (const route of PATH_ROUTES) {
-      // Wide outer grass-to-dirt blend
-      ctx.strokeStyle = 'rgba(104, 88, 60, 0.22)';
-      ctx.lineWidth = 78;
+    // Every layer covers the whole network at once, so junctions blend without seams
+    strokeTrails('rgba(104, 98, 60, 0.2)', ROAD_WIDTH + 24);
+    strokeTrails('rgba(74, 58, 38, 0.4)', ROAD_WIDTH + 7);
+    ctx.fillStyle = dirt;
+    ctx.fill(edges);
+    strokeTrails(dirt, ROAD_WIDTH);
+    strokeTrails('rgba(226, 202, 164, 0.13)', ROAD_WIDTH * 0.62);
+    strokeTrails('rgba(226, 202, 164, 0.15)', ROAD_WIDTH * 0.32);
+
+    ctx.fillStyle = 'rgba(92, 76, 58, 0.55)';
+    ctx.fill(darkStones);
+    ctx.fillStyle = 'rgba(198, 182, 156, 0.6)';
+    ctx.fill(lightStones);
+
+    ctx.strokeStyle = 'rgba(96, 152, 82, 0.75)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke(tufts);
+
+    this.drawPlaza(ctx);
+    ctx.restore();
+  }
+
+  /** Round stone clearing where the main trails meet. */
+  private drawPlaza(ctx: CanvasRenderingContext2D): void {
+    const { x, y, radius } = PLAZA;
+    const disc = (r: number, style: string | CanvasPattern) => {
+      ctx.fillStyle = style;
       ctx.beginPath();
-      route.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-      ctx.stroke();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    disc(radius + 5, 'rgba(74, 58, 38, 0.4)');
+    disc(radius, this.dirtPattern ?? '#9a7f5e');
 
-      // Inner feathered dirt edge
-      ctx.strokeStyle = 'rgba(130, 108, 78, 0.42)';
-      ctx.lineWidth = 60;
-      ctx.beginPath();
-      route.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-      ctx.stroke();
-
-      // Seamless textured dirt trail
-      ctx.strokeStyle = this.dirtPattern ?? '#9a7f5e';
-      ctx.lineWidth = 48;
-      ctx.beginPath();
-      route.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-      ctx.stroke();
-
-      // Subtle worn center track
-      ctx.strokeStyle = 'rgba(222, 198, 160, 0.24)';
-      ctx.lineWidth = 18;
-      ctx.beginPath();
-      route.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
-      ctx.stroke();
-
-      // Scattered pebbles, stepping stones & edge grass tufts
-      for (let i = 0; i < route.length - 1; i++) {
-        const a = route[i];
-        const b = route[i + 1];
-        const dist = Math.hypot(b.x - a.x, b.y - a.y);
-        const steps = Math.floor(dist / 34);
-        for (let s = 1; s < steps; s++) {
-          const t = s / steps;
-          const bx = a.x + (b.x - a.x) * t;
-          const by = a.y + (b.y - a.y) * t;
-          const sx = bx + ((s % 3) - 1) * 9;
-          const sy = by + (s % 2 === 0 ? 1 : -1) * 7;
-          ctx.fillStyle = s % 2 === 0 ? 'rgba(128, 115, 98, 0.6)' : 'rgba(182, 166, 142, 0.5)';
-          ctx.beginPath();
-          ctx.ellipse(sx, sy, 5.5, 4, (s * 0.7) % Math.PI, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Grass tuft along path edge
-          if (s % 2 === 0) {
-            const side = s % 4 === 0 ? 1 : -1;
-            const tx = bx + side * 29;
-            const ty = by + ((s % 3) - 1) * 8;
-            ctx.strokeStyle = 'rgba(84, 138, 72, 0.65)';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.moveTo(tx, ty);
-            ctx.lineTo(tx - 3, ty - 6);
-            ctx.moveTo(tx, ty);
-            ctx.lineTo(tx + 3, ty - 5);
-            ctx.stroke();
-          }
-        }
+    // Two rings of paving stones around a sandy centre
+    const colors = ['#8a7a6c', '#938374', '#7d6e61'];
+    for (const [inner, outer, count] of [
+      [44, 58, 18],
+      [28, 41, 12],
+    ]) {
+      const step = (Math.PI * 2) / count;
+      for (let i = 0; i < count; i++) {
+        const from = i * step + 0.035;
+        const to = (i + 1) * step - 0.035;
+        ctx.fillStyle = colors[(i * 2 + count) % colors.length];
+        ctx.beginPath();
+        ctx.arc(x, y, outer, from, to);
+        ctx.arc(x, y, inner, to, from, true);
+        ctx.closePath();
+        ctx.fill();
       }
     }
-    ctx.restore();
+    disc(25, 'rgba(226, 202, 164, 0.25)');
   }
 
   private drawTerrace(ctx: CanvasRenderingContext2D): void {
@@ -685,69 +812,12 @@ export class GameRenderer {
     ctx.translate(prop.x, prop.y);
 
     switch (prop.kind) {
-      case 'tree': {
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
-        ctx.beginPath();
-        ctx.ellipse(0, 6, 28 * s, 13 * s, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Trunk with bark shading
-        ctx.fillStyle = '#4e3523';
-        ctx.fillRect(-7 * s, -24 * s, 14 * s, 28 * s);
-        ctx.fillStyle = '#6b4a33';
-        ctx.fillRect(-4 * s, -24 * s, 5 * s, 28 * s);
-
-        // Layered leafy canopy
-        ctx.fillStyle = '#244a2c';
-        ctx.beginPath();
-        ctx.arc(0, -38 * s, 31 * s, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#32663c';
-        ctx.beginPath();
-        ctx.arc(-4 * s, -44 * s, 25 * s, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#4a8b54';
-        ctx.beginPath();
-        ctx.arc(-9 * s, -50 * s, 15 * s, 0, Math.PI * 2);
-        ctx.fill();
+      case 'tree':
+        drawTree(ctx, s, time, prop.x, prop.y);
         break;
-      }
-      case 'pine': {
-        ctx.fillStyle = 'rgba(0,0,0,0.26)';
-        ctx.beginPath();
-        ctx.ellipse(0, 6, 24 * s, 11 * s, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#4a3222';
-        ctx.fillRect(-5 * s, -16 * s, 10 * s, 20 * s);
-
-        const layers = [
-          { y: -12, w: 30, h: 34, color: '#183526', hi: '#214834' },
-          { y: -32, w: 23, h: 30, color: '#1f4431', hi: '#2a5a41' },
-          { y: -50, w: 17, h: 26, color: '#28563f', hi: '#367254' },
-        ];
-        for (const l of layers) {
-          ctx.fillStyle = l.color;
-          ctx.beginPath();
-          ctx.moveTo(0, (l.y - l.h) * s);
-          ctx.lineTo(l.w * s, l.y * s);
-          ctx.lineTo(-l.w * s, l.y * s);
-          ctx.closePath();
-          ctx.fill();
-
-          // Left sunlit highlight
-          ctx.fillStyle = l.hi;
-          ctx.beginPath();
-          ctx.moveTo(0, (l.y - l.h) * s);
-          ctx.lineTo(0, l.y * s);
-          ctx.lineTo(-l.w * s, l.y * s);
-          ctx.closePath();
-          ctx.fill();
-        }
+      case 'pine':
+        drawPine(ctx, s, time, prop.x);
         break;
-      }
       case 'rock': {
         ctx.fillStyle = 'rgba(0,0,0,0.24)';
         ctx.beginPath();
@@ -769,26 +839,9 @@ export class GameRenderer {
         ctx.fill();
         break;
       }
-      case 'bench': {
-        ctx.fillStyle = 'rgba(0,0,0,0.24)';
-        ctx.fillRect(-26, -2, 52, 10);
-        // Iron legs
-        ctx.fillStyle = '#2b2d42';
-        ctx.fillRect(-22, -10, 4, 12);
-        ctx.fillRect(18, -10, 4, 12);
-        // Wooden slats
-        ctx.fillStyle = '#7f5539';
-        ctx.fillRect(-24, -14, 48, 10);
-        ctx.fillStyle = '#9c6644';
-        ctx.fillRect(-24, -22, 48, 7);
-        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(-24, -18);
-        ctx.lineTo(24, -18);
-        ctx.stroke();
+      case 'bench':
+        drawBench(ctx);
         break;
-      }
       case 'lantern': {
         const glow = 0.75 + 0.25 * Math.sin(time * 4 + prop.x);
         const rad = ctx.createRadialGradient(0, -26, 2, 0, -26, 54);
@@ -805,34 +858,9 @@ export class GameRenderer {
         ctx.fillRect(-5, -32, 10, 10);
         break;
       }
-      case 'campfire': {
-        const flicker = 0.8 + 0.2 * Math.sin(time * 12);
-        const rad = ctx.createRadialGradient(0, -8, 4, 0, -8, 70);
-        rad.addColorStop(0, `rgba(255, 145, 50, ${0.45 * flicker})`);
-        rad.addColorStop(1, 'rgba(255, 145, 50, 0)');
-        ctx.fillStyle = rad;
-        ctx.beginPath();
-        ctx.arc(0, -8, 70, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#4a3222';
-        ctx.fillRect(-14, -4, 28, 6);
-        ctx.fillStyle = '#ff6b35';
-        ctx.beginPath();
-        ctx.moveTo(0, -24 * flicker);
-        ctx.lineTo(9, -2);
-        ctx.lineTo(-9, -2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = '#ffd166';
-        ctx.beginPath();
-        ctx.moveTo(0, -16 * flicker);
-        ctx.lineTo(5, -2);
-        ctx.lineTo(-5, -2);
-        ctx.closePath();
-        ctx.fill();
+      case 'campfire':
+        drawCampfire(ctx, time);
         break;
-      }
       case 'cabin': {
         ctx.fillStyle = 'rgba(0,0,0,0.3)';
         ctx.fillRect(-58, -8, 116, 24);
@@ -1124,12 +1152,225 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+    ctx.fillStyle = '#ff6b8a';
+    ctx.beginPath();
+    ctx.moveTo(x, y + size * 0.8);
+    ctx.bezierCurveTo(x - size * 1.5, y - size * 0.2, x - size * 0.7, y - size * 1.2, x, y - size * 0.4);
+    ctx.bezierCurveTo(x + size * 0.7, y - size * 1.2, x + size * 1.5, y - size * 0.2, x, y + size * 0.8);
+    ctx.fill();
+  }
+
+  private drawEnvelope(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    ctx.fillStyle = '#fffaf0';
+    ctx.fillRect(x - 8, y - 5.5, 16, 11);
+    ctx.strokeStyle = '#c9a27e';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - 8, y - 5.5, 16, 11);
+    ctx.beginPath();
+    ctx.moveTo(x - 8, y - 5.5);
+    ctx.lineTo(x, y + 1);
+    ctx.lineTo(x + 8, y - 5.5);
+    ctx.stroke();
+    this.drawHeart(ctx, x, y + 0.5, 2.6);
+  }
+
+  private drawLetterHandover(ctx: CanvasRenderingContext2D, boy: Boy, player: Player): void {
+    const t = boy.giveProgress * boy.giveProgress * (3 - 2 * boy.giveProgress);
+    const x = boy.x + 13 + (player.x - boy.x - 13) * t;
+    const y = boy.y - 18 + (player.y - boy.y) * t - Math.sin(t * Math.PI) * 16;
+    this.drawEnvelope(ctx, x, y);
+  }
+
+  private drawBoy(ctx: CanvasRenderingContext2D, boy: Boy, time: number): void {
+    ctx.save();
+    ctx.translate(boy.x, boy.y);
+    if (boy.state === 'crying') {
+      this.drawCryingBoy(ctx, time);
+    } else {
+      this.drawSmilingBoy(ctx, boy, time);
+    }
+
+    // Name tag below his feet
+    ctx.font = '700 11px "Inter", "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tagWidth = ctx.measureText('Ginura').width + 14;
+    ctx.fillStyle = 'rgba(255, 250, 246, 0.92)';
+    ctx.beginPath();
+    ctx.roundRect(-tagWidth / 2, 14, tagWidth, 16, 8);
+    ctx.fill();
+    ctx.fillStyle = '#c94e69';
+    ctx.fillText('Ginura', 0, 22.5);
+    ctx.restore();
+  }
+
+  /** Sitting on the ground hugging his knees, sobbing. */
+  private drawCryingBoy(ctx: CanvasRenderingContext2D, time: number): void {
+    const sob = Math.abs(Math.sin(time * 5)) * 1.4;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 17, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Puddle of tears
+    ctx.fillStyle = 'rgba(124, 196, 245, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(0, 7, 14 + Math.sin(time * 2), 3.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Hunched back
+    ctx.fillStyle = '#4a7fb5';
+    ctx.beginPath();
+    ctx.roundRect(-10, -17 - sob, 20, 19 + sob, 8);
+    ctx.fill();
+
+    // Bowed head
+    ctx.fillStyle = '#f0c8a4';
+    ctx.beginPath();
+    ctx.arc(0, -21 - sob, 8.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2f211d';
+    ctx.beginPath();
+    ctx.arc(0, -23.5 - sob, 9.2, Math.PI * 0.95, Math.PI * 0.05);
+    ctx.fill();
+
+    // Squeezed-shut eyes, sad brows & trembling mouth
+    ctx.strokeStyle = '#18202a';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(-3.6, -20.5 - sob, 1.8, 0.1, Math.PI - 0.1);
+    ctx.moveTo(5.4, -20.5 - sob);
+    ctx.arc(3.6, -20.5 - sob, 1.8, 0.1, Math.PI - 0.1);
+    ctx.stroke();
+    ctx.strokeStyle = '#6b3b3b';
+    ctx.beginPath();
+    ctx.arc(0, -13.8 - sob, 2, Math.PI + 0.2, -0.2);
+    ctx.stroke();
+
+    // Knees pulled up to his chest, shoes, and arms wrapped around them
+    ctx.fillStyle = '#3b4a63';
+    ctx.beginPath();
+    ctx.roundRect(-9, -10, 8.5, 13, 4);
+    ctx.roundRect(0.5, -10, 8.5, 13, 4);
+    ctx.fill();
+    ctx.fillStyle = '#f5f2eb';
+    ctx.fillRect(-9, 1, 8, 4);
+    ctx.fillRect(1, 1, 8, 4);
+    ctx.fillStyle = '#5b92c9';
+    ctx.beginPath();
+    ctx.roundRect(-12, -8 - sob * 0.5, 24, 5, 2.5);
+    ctx.fill();
+    ctx.fillStyle = '#f0c8a4';
+    ctx.beginPath();
+    ctx.arc(0, -5.5 - sob * 0.5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Falling tears
+    for (let i = 0; i < 4; i++) {
+      const t = (time * 0.9 + i * 0.25) % 1;
+      const side = i % 2 === 0 ? -1 : 1;
+      ctx.fillStyle = `rgba(140, 210, 255, ${1 - t * 0.6})`;
+      ctx.beginPath();
+      ctx.ellipse(side * (4.5 + t * 7), -18 + t * 23 - Math.sin(t * Math.PI) * 4, 1.5, 2.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /** Standing and smiling, letter in hand until it has been delivered. */
+  private drawSmilingBoy(ctx: CanvasRenderingContext2D, boy: Boy, time: number): void {
+    const bob = Math.abs(Math.sin(time * 3)) * 1.6;
+
+    const glow = ctx.createRadialGradient(0, -20, 4, 0, -20, 50);
+    glow.addColorStop(0, `rgba(255, 190, 170, ${0.38 + 0.12 * Math.sin(time * 3)})`);
+    glow.addColorStop(1, 'rgba(255, 190, 170, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, -20, 50, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 14, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Trousers & shoes
+    ctx.fillStyle = '#3b4a63';
+    ctx.fillRect(-6, -13 - bob, 5.2, 13 + bob);
+    ctx.fillRect(0.8, -13 - bob, 5.2, 13 + bob);
+    ctx.fillStyle = '#f5f2eb';
+    ctx.fillRect(-7, -2, 6.4, 4);
+    ctx.fillRect(0.6, -2, 6.4, 4);
+
+    const drawArm = (sx: number, angle: number) => {
+      ctx.save();
+      ctx.translate(sx, -23 - bob);
+      ctx.rotate(angle);
+      ctx.fillStyle = '#5b92c9';
+      ctx.beginPath();
+      ctx.roundRect(-2.6, 0, 5.2, 9, 2.6);
+      ctx.fill();
+      ctx.fillStyle = '#f0c8a4';
+      ctx.beginPath();
+      ctx.arc(0, 10, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // Waves while waiting, relaxes afterwards; the other arm holds out the letter
+    drawArm(-8, boy.state === 'waiting' ? 2.5 + Math.sin(time * 9) * 0.35 : 0.25);
+
+    // Shirt
+    ctx.fillStyle = '#4a7fb5';
+    ctx.beginPath();
+    ctx.roundRect(-8.5, -25 - bob, 17, 14, 4);
+    ctx.fill();
+
+    drawArm(8, boy.state === 'done' ? -0.25 : -1.1);
+
+    // Head & short hair
+    ctx.fillStyle = '#f0c8a4';
+    ctx.beginPath();
+    ctx.arc(0, -33 - bob, 8.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2f211d';
+    ctx.beginPath();
+    ctx.arc(0, -35.5 - bob, 9.2, Math.PI * 0.97, Math.PI * 0.03);
+    ctx.fill();
+
+    // Blush, happy eyes & big smile
+    ctx.fillStyle = 'rgba(229, 115, 138, 0.5)';
+    ctx.beginPath();
+    ctx.arc(-5.5, -30 - bob, 2, 0, Math.PI * 2);
+    ctx.arc(5.5, -30 - bob, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#18202a';
+    if (time % 3.2 > 3.05) {
+      ctx.fillRect(-4.4, -32 - bob, 2.6, 1);
+      ctx.fillRect(1.8, -32 - bob, 2.6, 1);
+    } else {
+      ctx.fillRect(-4.1, -33.5 - bob, 2, 2.8);
+      ctx.fillRect(2.1, -33.5 - bob, 2, 2.8);
+    }
+    ctx.strokeStyle = '#6b3b3b';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(0, -29.5 - bob, 3, 0.15, Math.PI - 0.15);
+    ctx.stroke();
+
+    if (boy.state === 'waiting') this.drawEnvelope(ctx, 18, -18 - bob);
+    this.drawHeart(ctx, 0, -54 + Math.sin(time * 2.5) * 2.5, 5);
+  }
+
   private drawMiniMap(
     ctx: CanvasRenderingContext2D,
     viewW: number,
     viewH: number,
     player: Player,
-    memories: PhotoMemory[]
+    boy: Boy,
+    memories: PhotoMemory[],
+    time: number
   ): void {
     const isMobile = viewW <= 768;
     const mapW = isMobile ? 116 : 168;
@@ -1156,6 +1397,19 @@ export class GameRenderer {
     // Unified grass on minimap
     ctx.fillStyle = '#3b6643';
     ctx.fillRect(mx, my, mapW, mapH);
+
+    // Forest wall and trails on minimap
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.scale(sx, sy);
+    ctx.fillStyle = '#1f4228';
+    for (const side of this.forestFloor) ctx.fill(side);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#a58a66';
+    ctx.lineWidth = 26;
+    ctx.stroke(this.roads.trails);
+    ctx.restore();
 
     // Beach sand & ocean on minimap
     ctx.fillStyle = '#e5cd99';
@@ -1184,6 +1438,18 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(mx + m.x * sx, my + m.y * sy, 3.2, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // Boy marker: a blue dot while crying, a pulsing heart once he is waiting
+    const bx = mx + boy.x * sx;
+    const by = my + boy.y * sy;
+    if (boy.state === 'crying') {
+      ctx.fillStyle = '#7cc4f5';
+      ctx.beginPath();
+      ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      this.drawHeart(ctx, bx, by, 5 + Math.sin(time * 5));
     }
 
     // Player dot

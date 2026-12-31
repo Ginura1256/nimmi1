@@ -68,6 +68,19 @@ export interface Player {
   targetPoint: { x: number; y: number } | null;
 }
 
+// crying: memories still unread · waiting: standing and smiling until she arrives
+// giving: handing the letter over · done: letter delivered (can be re-read)
+export type BoyState = 'crying' | 'waiting' | 'giving' | 'done';
+
+export interface Boy {
+  x: number;
+  y: number;
+  radius: number;
+  state: BoyState;
+  /** 0 → 1 progress of the letter hand-over */
+  giveProgress: number;
+}
+
 export interface Particle {
   x: number;
   y: number;

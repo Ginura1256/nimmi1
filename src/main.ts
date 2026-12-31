@@ -1,7 +1,9 @@
 import './style.css';
+import { LETTER } from './letter';
+import { createNpcs, NPC_RADIUS, NPC_TALK_DIST, talkToNpc, updateNpc, type Npc } from './npcs';
 import { createInitialMemories, loadManifestMemories, pickSpotForCustomPhoto } from './photos';
 import { GameRenderer } from './renderer';
-import type { Particle, PhotoMemory, Player } from './types';
+import type { Boy, Particle, PhotoMemory, Player } from './types';
 import { createWorldProps, getZoneAt, isBlocked, WORLD_HEIGHT, WORLD_WIDTH } from './world';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
@@ -10,6 +12,8 @@ const ctx = canvas.getContext('2d')!;
 const progressCountEl = document.getElementById('progress-count')!;
 const zoneBannerEl = document.getElementById('zone-banner')!;
 const interactPromptEl = document.getElementById('interact-prompt')!;
+const interactActionEl = document.getElementById('interact-action')!;
+const objectiveEl = document.getElementById('objective')!;
 const albumBtn = document.getElementById('album-btn') as HTMLButtonElement;
 const photoUploadInput = document.getElementById('photo-upload') as HTMLInputElement;
 const musicToggleBtn = document.getElementById('music-toggle') as HTMLButtonElement;
@@ -37,6 +41,22 @@ const closeAlbumBtn = document.getElementById('close-album') as HTMLButtonElemen
 const albumSubtitle = document.getElementById('album-subtitle')!;
 const albumGrid = document.getElementById('album-grid')!;
 
+// Letter modal elements
+const letterModal = document.getElementById('letter-modal')!;
+const closeLetterBtn = document.getElementById('close-letter') as HTMLButtonElement;
+document.getElementById('letter-greeting')!.textContent = LETTER.greeting;
+document.getElementById('letter-signature')!.textContent = LETTER.signature;
+document.getElementById('letter-body')!.append(
+  ...LETTER.body
+    .trim()
+    .split(/\n\s*\n/)
+    .map((text) => {
+      const p = document.createElement('p');
+      p.textContent = text;
+      return p;
+    })
+);
+
 const props = createWorldProps();
 const memories: PhotoMemory[] = createInitialMemories();
 const renderer = new GameRenderer();
@@ -52,6 +72,13 @@ const player: Player = {
   walkTime: 0,
   targetPoint: null,
 };
+
+// The boy sits crying in the middle of the map
+const boy: Boy = { x: 1230, y: 830, radius: 13, state: 'crying', giveProgress: 0 };
+const npcs = createNpcs();
+const BOY_TALK_DIST = 64;
+const LETTER_GIVE_SECONDS = 1.3;
+let memoriesLoaded = false;
 
 let viewW = window.innerWidth;
 let viewH = window.innerHeight;
@@ -150,7 +177,7 @@ function resizeCanvas(): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function showZoneBanner(name: string): void {
+function showZoneBanner(name: string, durationMs = 2400): void {
   zoneBannerEl.textContent = name;
   zoneBannerEl.classList.remove('hidden');
   if (bannerTimeout !== null) {
@@ -158,7 +185,7 @@ function showZoneBanner(name: string): void {
   }
   bannerTimeout = window.setTimeout(() => {
     zoneBannerEl.classList.add('hidden');
-  }, 2400);
+  }, durationMs);
 }
 
 function updateProgressHUD(): void {
@@ -168,6 +195,77 @@ function updateProgressHUD(): void {
     found === memories.length
       ? 'You discovered every memory on the map!'
       : `Discovered ${found} of ${memories.length} memories. Keep exploring!`;
+
+  if (boy.state === 'crying') {
+    objectiveEl.textContent = `Ginura is crying in the middle of the map. Read every memory to cheer him up (${found} / ${memories.length})`;
+  } else if (boy.state === 'done') {
+    objectiveEl.textContent = 'You received Ginura\'s special letter ♥';
+  } else {
+    objectiveEl.textContent = 'Ginura is smiling! Go to him in the middle of the map ♥';
+  }
+}
+
+function isModalOpen(): boolean {
+  return [photoModal, albumModal, letterModal].some((m) => !m.classList.contains('hidden'));
+}
+
+function isNearBoy(): boolean {
+  return Math.hypot(boy.x - player.x, boy.y - player.y) < BOY_TALK_DIST;
+}
+
+/** The closest NPC in reach, unless a memory is even closer. */
+function getNpcInReach(): Npc | null {
+  let best: Npc | null = null;
+  let bestDist = NPC_TALK_DIST;
+  for (const npc of npcs) {
+    const d = Math.hypot(npc.x - player.x, npc.y - player.y);
+    if (d < bestDist) {
+      bestDist = d;
+      best = npc;
+    }
+  }
+  const memory = best && getNearestMemory();
+  if (memory && Math.hypot(memory.x - player.x, memory.y - player.y) < bestDist) return null;
+  return best;
+}
+
+function checkObjective(): void {
+  if (boy.state !== 'crying' || !memoriesLoaded || !memories.every((m) => m.discovered)) return;
+  boy.state = 'waiting';
+  updateProgressHUD();
+  showZoneBanner('Ginura stopped crying. He is waiting for you ♥', 5000);
+}
+
+function openLetter(): void {
+  closeModals();
+  resetJoystick();
+  letterModal.classList.remove('hidden');
+}
+
+function interactWithBoy(): void {
+  if (boy.state === 'crying') {
+    const left = memories.filter((m) => !m.discovered).length;
+    showZoneBanner(`Ginura is crying… ${left} ${left === 1 ? 'memory' : 'memories'} left to read`);
+  } else if (boy.state === 'done') {
+    openLetter();
+  }
+}
+
+/** Interact with whatever is in reach. Returns false when nothing is. */
+function interact(): boolean {
+  if (isNearBoy()) {
+    interactWithBoy();
+    return true;
+  }
+  const npc = getNpcInReach();
+  if (npc) {
+    talkToNpc(npc, player, boy.state !== 'crying');
+    return true;
+  }
+  const nearest = getNearestMemory();
+  if (!nearest) return false;
+  openPhotoModal(nearest);
+  return true;
 }
 
 function getNearestMemory(): PhotoMemory | null {
@@ -232,7 +330,9 @@ function closeModals(): void {
   }
   photoModal.classList.add('hidden');
   albumModal.classList.add('hidden');
+  letterModal.classList.add('hidden');
   activePhotoId = null;
+  checkObjective();
 }
 
 function renderAlbumGrid(): void {
@@ -280,6 +380,7 @@ function renderAlbumGrid(): void {
 function openAlbumModal(): void {
   renderAlbumGrid();
   photoModal.classList.add('hidden');
+  letterModal.classList.add('hidden');
   albumModal.classList.remove('hidden');
 }
 
@@ -357,15 +458,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  const modalOpen =
-    !photoModal.classList.contains('hidden') || !albumModal.classList.contains('hidden');
-
-  if (!modalOpen && (key === 'e' || key === ' ')) {
-    const nearest = getNearestMemory();
-    if (nearest) {
-      e.preventDefault();
-      openPhotoModal(nearest);
-    }
+  if (!isModalOpen() && (key === 'e' || key === ' ')) {
+    if (interact()) e.preventDefault();
     return;
   }
 
@@ -380,7 +474,7 @@ window.addEventListener('keyup', (e) => {
 });
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (!photoModal.classList.contains('hidden') || !albumModal.classList.contains('hidden')) return;
+  if (isModalOpen()) return;
   const rect = canvas.getBoundingClientRect();
   const worldX = e.clientX - rect.left + camX;
   const worldY = e.clientY - rect.top + camY;
@@ -391,6 +485,40 @@ canvas.addEventListener('pointerdown', (e) => {
       openPhotoModal(m);
       return;
     }
+  }
+
+  // Clicking a photo stand further away walks up to it
+  const stand = memories.find((m) => Math.hypot(m.x - worldX, m.y - 18 - worldY) < 34);
+  if (stand) {
+    const dx = player.x - stand.x;
+    const dy = player.y - stand.y;
+    const dist = Math.hypot(dx, dy);
+    player.targetPoint = { x: stand.x + (dx / dist) * 40, y: stand.y + (dy / dist) * 40 };
+    return;
+  }
+
+  // Clicking an NPC talks to them, or walks up to them
+  for (const npc of npcs) {
+    if (Math.hypot(npc.x - worldX, npc.y - 18 - worldY) > 28) continue;
+    const dx = player.x - npc.x;
+    const dy = player.y - npc.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < NPC_TALK_DIST) {
+      talkToNpc(npc, player, boy.state !== 'crying');
+    } else {
+      player.targetPoint = { x: npc.x + (dx / dist) * 40, y: npc.y + (dy / dist) * 40 };
+    }
+    return;
+  }
+
+  // Clicking the boy talks to him, or walks to a spot just in front of him
+  if (Math.hypot(boy.x - worldX, boy.y - 18 - worldY) < 34) {
+    if (isNearBoy()) {
+      interactWithBoy();
+    } else {
+      player.targetPoint = { x: boy.x + 8, y: boy.y + 46 };
+    }
+    return;
   }
 
   player.targetPoint = {
@@ -414,6 +542,8 @@ photoUploadInput.addEventListener('change', () => {
 albumBtn.addEventListener('click', openAlbumModal);
 closePhotoBtn.addEventListener('click', closeModals);
 closeAlbumBtn.addEventListener('click', closeModals);
+closeLetterBtn.addEventListener('click', closeModals);
+letterModal.querySelector('.modal-backdrop')?.addEventListener('click', closeModals);
 photoModal.querySelector('.modal-backdrop')?.addEventListener('click', closeModals);
 albumModal.querySelector('.modal-backdrop')?.addEventListener('click', closeModals);
 
@@ -482,10 +612,7 @@ joystickZone.addEventListener('pointercancel', (e) => {
   if (e.pointerId === joyPointerId) resetJoystick();
 });
 
-mobileInteractBtn.addEventListener('click', () => {
-  const nearest = getNearestMemory();
-  if (nearest) openPhotoModal(nearest);
-});
+mobileInteractBtn.addEventListener('click', interact);
 
 // Swipe left/right on photo card for mobile navigation
 let swipeStartX: number | null = null;
@@ -507,15 +634,69 @@ photoCard.addEventListener('pointerup', (e) => {
   }
 });
 
+const MEMORY_RADIUS = 12;
+
+/**
+ * True when moving `self` to (x, y) would push it into a photo stand, the boy, an NPC or
+ * the player. Moving away is always allowed, so nobody gets trapped if a newly added
+ * photo lands on top of them.
+ */
+function hitsSomeone(self: Player | Npc, radius: number, x: number, y: number): boolean {
+  const hits = (other: { x: number; y: number }, otherRadius: number) => {
+    if (other === self) return false;
+    const next = Math.hypot(x - other.x, y - other.y);
+    return next < radius + otherRadius && next < Math.hypot(self.x - other.x, self.y - other.y);
+  };
+  return (
+    memories.some((m) => hits(m, MEMORY_RADIUS)) ||
+    npcs.some((npc) => hits(npc, NPC_RADIUS)) ||
+    hits(boy, boy.radius) ||
+    hits(player, player.radius)
+  );
+}
+
+function isPlayerBlocked(x: number, y: number): boolean {
+  return isBlocked(x, y, player.radius, props) || hitsSomeone(player, player.radius, x, y);
+}
+
+function isNpcBlocked(npc: Npc, x: number, y: number): boolean {
+  return isBlocked(x, y, NPC_RADIUS, props) || hitsSomeone(npc, NPC_RADIUS, x, y);
+}
+
+// Click-to-walk: turn by these angles to get around whatever is in the way
+const DETOUR_ANGLES = [0, 0.7, -0.7, 1.3, -1.3, 1.7, -1.7];
+const GIVE_UP_SECONDS = 0.8;
+let walkGoal: Player['targetPoint'] = null;
+let walkBestDist = Infinity;
+let walkStuckTime = 0;
+
+/** Stops a click-to-walk that is no longer getting any closer to its goal. */
+function giveUpIfStuck(dt: number): void {
+  const goal = player.targetPoint;
+  if (goal !== walkGoal) {
+    walkGoal = goal;
+    walkBestDist = Infinity;
+    walkStuckTime = 0;
+  }
+  if (!goal) return;
+  const dist = Math.hypot(goal.x - player.x, goal.y - player.y);
+  if (dist < walkBestDist - 1) {
+    walkBestDist = dist;
+    walkStuckTime = 0;
+  } else if ((walkStuckTime += dt) > GIVE_UP_SECONDS) {
+    player.targetPoint = null;
+  }
+}
+
 // Main Update + Render Loop
 function update(dt: number): void {
-  const modalOpen =
-    !photoModal.classList.contains('hidden') || !albumModal.classList.contains('hidden');
+  const modalOpen = isModalOpen();
 
   let dx = 0;
   let dy = 0;
+  let followingClick = false;
 
-  if (!modalOpen) {
+  if (!modalOpen && boy.state !== 'giving') {
     if (keys.has('w') || keys.has('arrowup')) dy -= 1;
     if (keys.has('s') || keys.has('arrowdown')) dy += 1;
     if (keys.has('a') || keys.has('arrowleft')) dx -= 1;
@@ -535,6 +716,7 @@ function update(dt: number): void {
       } else {
         dx = tx / dist;
         dy = ty / dist;
+        followingClick = true;
       }
     }
   }
@@ -543,6 +725,17 @@ function update(dt: number): void {
   if (len > 0) {
     dx /= len;
     dy /= len;
+    if (followingClick) {
+      const step = player.speed * dt;
+      for (const angle of DETOUR_ANGLES) {
+        const tx = dx * Math.cos(angle) - dy * Math.sin(angle);
+        const ty = dx * Math.sin(angle) + dy * Math.cos(angle);
+        if (isPlayerBlocked(player.x + tx * step, player.y + ty * step)) continue;
+        dx = tx;
+        dy = ty;
+        break;
+      }
+    }
     player.vx = dx * player.speed;
     player.vy = dy * player.speed;
     player.walkTime += dt;
@@ -554,16 +747,38 @@ function update(dt: number): void {
     }
 
     const nextX = player.x + player.vx * dt;
-    if (!isBlocked(nextX, player.y, player.radius, props)) {
+    if (!isPlayerBlocked(nextX, player.y)) {
       player.x = nextX;
     }
     const nextY = player.y + player.vy * dt;
-    if (!isBlocked(player.x, nextY, player.radius, props)) {
+    if (!isPlayerBlocked(player.x, nextY)) {
       player.y = nextY;
     }
   } else {
     player.vx = 0;
     player.vy = 0;
+  }
+
+  for (const npc of npcs) {
+    updateNpc(npc, dt, player, (x, y) => isNpcBlocked(npc, x, y));
+  }
+
+  if (!modalOpen) giveUpIfStuck(dt);
+
+  // The boy hands over the letter as soon as she reaches him
+  if (!modalOpen) {
+    if (boy.state === 'waiting' && isNearBoy()) {
+      boy.state = 'giving';
+      player.targetPoint = null;
+      player.facing = player.x > boy.x ? 'left' : 'right';
+    } else if (boy.state === 'giving') {
+      boy.giveProgress = Math.min(1, boy.giveProgress + dt / LETTER_GIVE_SECONDS);
+      if (boy.giveProgress === 1) {
+        boy.state = 'done';
+        updateProgressHUD();
+        openLetter();
+      }
+    }
   }
 
   // Zone check
@@ -591,8 +806,15 @@ function update(dt: number): void {
     }
   }
 
-  const nearest = getNearestMemory();
-  if (nearest && !modalOpen) {
+  const nearBoy = isNearBoy();
+  const npcInReach = getNpcInReach();
+  const canInteract = nearBoy
+    ? boy.state === 'crying' || boy.state === 'done'
+    : npcInReach !== null || getNearestMemory() !== null;
+  if (canInteract && !isModalOpen()) {
+    const action = !nearBoy ? (npcInReach?.action ?? 'View Photo') : boy.state === 'done' ? 'Read Letter' : 'Comfort Ginura';
+    interactActionEl.textContent = action[0].toLowerCase() + action.slice(1);
+    mobileInteractBtn.textContent = action;
     interactPromptEl.classList.remove('hidden');
     mobileInteractBtn.classList.remove('hidden');
   } else {
@@ -608,6 +830,7 @@ showZoneBanner(getZoneAt(player.x, player.y).name);
 loadManifestMemories(WORLD_WIDTH, WORLD_HEIGHT).then((loaded) => {
   applySavedNotes(loaded);
   memories.splice(0, memories.length, ...loaded);
+  memoriesLoaded = true;
   updateProgressHUD();
 });
 
@@ -624,9 +847,11 @@ function loop(now: number): void {
     camY,
     now / 1000,
     player,
+    boy,
+    npcs,
     props,
     memories,
-    getNearestMemory(),
+    getNpcInReach() ? null : getNearestMemory(),
     particles
   );
   requestAnimationFrame(loop);

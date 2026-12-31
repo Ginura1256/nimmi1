@@ -46,12 +46,15 @@
         </div>
       </header>
 
+      <!-- Current objective -->
+      <div id="objective" class="objective" aria-live="polite"></div>
+
       <!-- Zone banner -->
       <div id="zone-banner" class="zone-banner hidden"></div>
 
       <!-- Interaction prompt (desktop) -->
       <div id="interact-prompt" class="interact-prompt hidden">
-        Press <kbd>E</kbd> or <kbd>Space</kbd> to view photo
+        Press <kbd>E</kbd> or <kbd>Space</kbd> to <span id="interact-action">view photo</span>
       </div>
 
       <!-- Mobile Touch Controls -->
@@ -94,6 +97,19 @@
               <span id="modal-index" class="index-label"></span>
               <button id="next-photo" class="nav-btn" type="button">Next &rarr;</button>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Special Letter Modal -->
+      <div id="letter-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="letter-greeting">
+        <div class="modal-backdrop"></div>
+        <div class="modal-card letter-card">
+          <button id="close-letter" class="close-btn" type="button" aria-label="Close">&times;</button>
+          <div class="letter-paper">
+            <h2 id="letter-greeting"></h2>
+            <div id="letter-body"></div>
+            <p id="letter-signature" class="letter-signature"></p>
           </div>
         </div>
       </div>

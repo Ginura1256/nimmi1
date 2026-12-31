@@ -219,8 +219,8 @@ export function pickSpotForCustomPhoto(
   const offsetX = ((index % 3) - 1) * 75 * (ring + 1);
   const offsetY = (ring % 2 === 0 ? 1 : -1) * 55 * ring;
   return {
-    x: Math.max(120, Math.min(worldWidth - 120, base.x + offsetX)),
-    y: Math.max(120, Math.min(worldHeight - 120, base.y + offsetY)),
+    x: Math.max(180, Math.min(worldWidth - 180, base.x + offsetX)),
+    y: Math.max(180, Math.min(worldHeight - 180, base.y + offsetY)),
     zoneId: base.zoneId,
     zoneName: base.zoneName,
   };
