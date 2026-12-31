@@ -40,7 +40,7 @@ Press `Ctrl + C` in the terminal to stop it.
 | Open the album | `Tab` | Album button |
 | Close a window | `Esc` | × button |
 
-Orange photo stands still have a note to read. Green ones are done. Progress starts again when the page is refreshed.
+Orange photo stands still have a note to read. Green ones are done. Progress is saved in the browser, so a refresh does not lose it. To play again from the beginning, open the album and choose **Start over**.
 
 ## Make it your own
 

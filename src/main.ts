@@ -5,6 +5,7 @@ import { Fireworks } from './fireworks';
 import { LETTER } from './letter';
 import { createNpcs, NPC_RADIUS, NPC_TALK_DIST, talkToNpc, updateNpc, type Npc } from './npcs';
 import { createInitialMemories, loadManifestMemories, pickSpotForCustomPhoto } from './photos';
+import { clearProgress, loadProgress, photoKey, storeProgress } from './progress';
 import { GameRenderer } from './renderer';
 import type { Boy, Particle, PhotoMemory, Player } from './types';
 import { createWorldProps, getZoneAt, isBlocked, WORLD_HEIGHT, WORLD_WIDTH } from './world';
@@ -244,6 +245,7 @@ function checkObjective(): void {
   if (boy.state !== 'crying' || !memoriesLoaded || !memories.every((m) => m.discovered)) return;
   boy.state = 'waiting';
   updateProgressHUD();
+  saveProgress();
   showZoneBanner('Ginura stopped crying. He is waiting for you ♥', 5000);
 }
 
@@ -259,6 +261,66 @@ function endCelebration(): void {
   celebration = null;
   player.pose = null;
   boy.pose = null;
+}
+
+// Kept between saves, so photos missing from one visit are not forgotten
+const readPhotos = new Set<string>();
+let savingEnabled = true;
+
+function saveProgress(): void {
+  if (!memoriesLoaded || !savingEnabled) return;
+  for (const m of memories) {
+    const key = m.discovered ? photoKey(m) : null;
+    if (key) readPhotos.add(key);
+  }
+  storeProgress({
+    read: [...readPhotos],
+    stage: together ? 'together' : boy.state === 'crying' ? 'crying' : 'waiting',
+    x: Math.round(player.x),
+    y: Math.round(player.y),
+  });
+}
+
+function restoreProgress(): void {
+  const saved = loadProgress();
+  if (!saved) return;
+
+  for (const key of saved.read) readPhotos.add(key);
+  for (const m of memories) {
+    const key = photoKey(m);
+    if (key && readPhotos.has(key)) m.discovered = true;
+  }
+
+  // Set first: once they are together she may stand right next to him
+  together = saved.stage === 'together';
+  if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && !isPlayerBlocked(saved.x, saved.y)) {
+    player.x = saved.x;
+    player.y = saved.y;
+    camX = Math.max(0, Math.min(WORLD_WIDTH - viewW, player.x - viewW / 2));
+    camY = Math.max(0, Math.min(WORLD_HEIGHT - viewH, player.y - viewH / 2));
+  }
+
+  if (saved.stage === 'waiting') {
+    boy.state = 'waiting';
+  } else if (together) {
+    boy.state = 'done';
+    boy.x = player.x + 26;
+    boy.y = player.y;
+    joinHands(player, boy);
+    fireworks.start();
+  }
+
+  updateProgressHUD();
+  if (readPhotos.size > 0) showZoneBanner('Welcome back ♥', 3000);
+  // Covers a refresh while the very last photo was still open
+  checkObjective();
+}
+
+function startOver(): void {
+  if (!window.confirm('Start over from the beginning? All progress will be cleared.')) return;
+  savingEnabled = false;
+  clearProgress();
+  window.location.reload();
 }
 
 function openLetter(): void {
@@ -313,6 +375,7 @@ function openPhotoModal(memory: PhotoMemory): void {
   if (!memory.discovered) {
     memory.discovered = true;
     updateProgressHUD();
+    saveProgress();
   }
   activePhotoId = memory.id;
   if (memory.mediaType === 'video') {
@@ -365,6 +428,7 @@ function closeModals(): void {
     celebration = startCelebration(player, boy);
     fireworks.start();
     together = true;
+    saveProgress();
     player.handSide = 0;
     boy.handSide = 0;
     boy.moving = false;
@@ -579,6 +643,13 @@ photoUploadInput.addEventListener('change', () => {
 });
 
 albumBtn.addEventListener('click', openAlbumModal);
+document.getElementById('restart-btn')!.addEventListener('click', startOver);
+
+// Remember where she was standing; phones may only send the second of these
+window.addEventListener('pagehide', saveProgress);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveProgress();
+});
 closePhotoBtn.addEventListener('click', closeModals);
 closeAlbumBtn.addEventListener('click', closeModals);
 closeLetterBtn.addEventListener('click', closeModals);
@@ -891,6 +962,7 @@ loadManifestMemories(WORLD_WIDTH, WORLD_HEIGHT).then((loaded) => {
   memories.splice(0, memories.length, ...loaded);
   memoriesLoaded = true;
   updateProgressHUD();
+  restoreProgress();
 });
 
 let lastTime = performance.now();
