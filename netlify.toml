@@ -1,0 +1,5 @@
+[build]
+  # Install dependencies as part of the build, so it also works where
+  # node_modules is missing (for example, preview builds).
+  command = "npm ci --include=dev && npm run build"
+  publish = "dist"
