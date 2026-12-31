@@ -56,7 +56,24 @@ export interface PhotoMemory {
 
 export type Facing = 'down' | 'up' | 'left' | 'right';
 
+/** Body language while kissing and dancing */
+export interface Pose {
+  /** Tilt in radians */
+  lean: number;
+  hop: number;
+  /** 1 = facing us, -1 = facing away, in between = mid-twirl */
+  turn: number;
+  /** How far both arms are raised, in radians */
+  arms: number;
+  /** Sideways shift of the eyes */
+  look: number;
+  eyesClosed: boolean;
+}
+
 export interface Player {
+  /** Side on which she holds his hand: 1 = right, -1 = left, 0 = not holding */
+  handSide?: -1 | 0 | 1;
+  pose?: Pose | null;
   x: number;
   y: number;
   vx: number;
@@ -73,6 +90,11 @@ export interface Player {
 export type BoyState = 'crying' | 'waiting' | 'giving' | 'done';
 
 export interface Boy {
+  handSide?: -1 | 0 | 1;
+  facing?: Facing;
+  moving?: boolean;
+  walkTime?: number;
+  pose?: Pose | null;
   x: number;
   y: number;
   radius: number;

@@ -1,4 +1,7 @@
 import './style.css';
+import { startCelebration, updateCelebration, type Celebration } from './celebration';
+import { joinHands, updateCompanion } from './companion';
+import { Fireworks } from './fireworks';
 import { LETTER } from './letter';
 import { createNpcs, NPC_RADIUS, NPC_TALK_DIST, talkToNpc, updateNpc, type Npc } from './npcs';
 import { createInitialMemories, loadManifestMemories, pickSpotForCustomPhoto } from './photos';
@@ -13,6 +16,7 @@ const progressCountEl = document.getElementById('progress-count')!;
 const zoneBannerEl = document.getElementById('zone-banner')!;
 const interactPromptEl = document.getElementById('interact-prompt')!;
 const interactActionEl = document.getElementById('interact-action')!;
+const newYearMessageEl = document.getElementById('new-year-message')!;
 const objectiveEl = document.getElementById('objective')!;
 const albumBtn = document.getElementById('album-btn') as HTMLButtonElement;
 const photoUploadInput = document.getElementById('photo-upload') as HTMLInputElement;
@@ -77,6 +81,11 @@ const player: Player = {
 const boy: Boy = { x: 1230, y: 830, radius: 13, state: 'crying', giveProgress: 0 };
 const npcs = createNpcs();
 const BOY_TALK_DIST = 64;
+let celebration: Celebration | null = null;
+let letterWasRead = false;
+// From the first dance on, Ginura walks with her hand in hand
+let together = false;
+const fireworks = new Fireworks();
 const LETTER_GIVE_SECONDS = 1.3;
 let memoriesLoaded = false;
 
@@ -199,7 +208,9 @@ function updateProgressHUD(): void {
   if (boy.state === 'crying') {
     objectiveEl.textContent = `Ginura is crying in the middle of the map. Read every memory to cheer him up (${found} / ${memories.length})`;
   } else if (boy.state === 'done') {
-    objectiveEl.textContent = 'You received Ginura\'s special letter ♥';
+    objectiveEl.textContent = together
+      ? 'Together ♥ Click Ginura to read his letter again'
+      : 'You received Ginura\'s special letter ♥';
   } else {
     objectiveEl.textContent = 'Ginura is smiling! Go to him in the middle of the map ♥';
   }
@@ -236,8 +247,24 @@ function checkObjective(): void {
   showZoneBanner('Ginura stopped crying. He is waiting for you ♥', 5000);
 }
 
+function endCelebration(): void {
+  if (celebration) {
+    // The dance may have carried her into a tree or the forest edge: step back out
+    if (isBlocked(player.x, player.y, player.radius, props)) {
+      player.x = celebration.startX;
+      player.y = celebration.startY;
+    }
+    joinHands(player, boy);
+  }
+  celebration = null;
+  player.pose = null;
+  boy.pose = null;
+}
+
 function openLetter(): void {
   closeModals();
+  endCelebration();
+  letterWasRead = true;
   resetJoystick();
   letterModal.classList.remove('hidden');
 }
@@ -253,7 +280,7 @@ function interactWithBoy(): void {
 
 /** Interact with whatever is in reach. Returns false when nothing is. */
 function interact(): boolean {
-  if (isNearBoy()) {
+  if (!together && isNearBoy()) {
     interactWithBoy();
     return true;
   }
@@ -333,6 +360,18 @@ function closeModals(): void {
   letterModal.classList.add('hidden');
   activePhotoId = null;
   checkObjective();
+  if (letterWasRead) {
+    letterWasRead = false;
+    celebration = startCelebration(player, boy);
+    fireworks.start();
+    together = true;
+    player.handSide = 0;
+    boy.handSide = 0;
+    boy.moving = false;
+    boy.facing = 'down';
+    updateProgressHUD();
+    showZoneBanner('Together ♥ Move to walk hand in hand', 4000);
+  }
 }
 
 function renderAlbumGrid(): void {
@@ -650,13 +689,22 @@ function hitsSomeone(self: Player | Npc, radius: number, x: number, y: number): 
   return (
     memories.some((m) => hits(m, MEMORY_RADIUS)) ||
     npcs.some((npc) => hits(npc, NPC_RADIUS)) ||
-    hits(boy, boy.radius) ||
+    (!together && hits(boy, boy.radius)) ||
     hits(player, player.radius)
   );
 }
 
 function isPlayerBlocked(x: number, y: number): boolean {
   return isBlocked(x, y, player.radius, props) || hitsSomeone(player, player.radius, x, y);
+}
+
+/** Room for him to walk there without passing through trees, photo stands or people. */
+function isFreeForBoy(x: number, y: number): boolean {
+  return (
+    !isBlocked(x, y, 9, props) &&
+    !memories.some((m) => Math.hypot(x - m.x, y - m.y) < MEMORY_RADIUS + 9) &&
+    !npcs.some((npc) => Math.hypot(x - npc.x, y - npc.y) < NPC_RADIUS + 9)
+  );
 }
 
 function isNpcBlocked(npc: Npc, x: number, y: number): boolean {
@@ -723,6 +771,7 @@ function update(dt: number): void {
 
   const len = Math.hypot(dx, dy);
   if (len > 0) {
+    if (celebration) endCelebration();
     dx /= len;
     dy /= len;
     if (followingClick) {
@@ -765,6 +814,12 @@ function update(dt: number): void {
 
   if (!modalOpen) giveUpIfStuck(dt);
 
+  if (celebration) {
+    if (!modalOpen) updateCelebration(celebration, dt, player, boy);
+  } else if (together) {
+    updateCompanion(boy, player, dt, isFreeForBoy);
+  }
+
   // The boy hands over the letter as soon as she reaches him
   if (!modalOpen) {
     if (boy.state === 'waiting' && isNearBoy()) {
@@ -788,9 +843,10 @@ function update(dt: number): void {
     showZoneBanner(zone.name);
   }
 
-  // Camera follow
-  const targetCamX = Math.max(0, Math.min(WORLD_WIDTH - viewW, player.x - viewW / 2));
-  const targetCamY = Math.max(0, Math.min(WORLD_HEIGHT - viewH, player.y - viewH / 2));
+  // Camera follow (held steady between the two of them while they dance)
+  const focus = celebration ?? player;
+  const targetCamX = Math.max(0, Math.min(WORLD_WIDTH - viewW, focus.x - viewW / 2));
+  const targetCamY = Math.max(0, Math.min(WORLD_HEIGHT - viewH, focus.y - viewH / 2));
   const smooth = 1 - Math.exp(-8 * dt);
   camX += (targetCamX - camX) * smooth;
   camY += (targetCamY - camY) * smooth;
@@ -806,13 +862,16 @@ function update(dt: number): void {
     }
   }
 
-  const nearBoy = isNearBoy();
+  fireworks.update(dt, camX, camY, viewW, viewH);
+  newYearMessageEl.classList.toggle('hidden', !celebration || isModalOpen());
+
+  const nearBoy = !together && isNearBoy();
   const npcInReach = getNpcInReach();
   const canInteract = nearBoy
-    ? boy.state === 'crying' || boy.state === 'done'
+    ? boy.state === 'crying'
     : npcInReach !== null || getNearestMemory() !== null;
-  if (canInteract && !isModalOpen()) {
-    const action = !nearBoy ? (npcInReach?.action ?? 'View Photo') : boy.state === 'done' ? 'Read Letter' : 'Comfort Ginura';
+  if (canInteract && !celebration && !isModalOpen()) {
+    const action = !nearBoy ? (npcInReach?.action ?? 'View photo') : 'Comfort Ginura';
     interactActionEl.textContent = action[0].toLowerCase() + action.slice(1);
     mobileInteractBtn.textContent = action;
     interactPromptEl.classList.remove('hidden');
@@ -848,6 +907,8 @@ function loop(now: number): void {
     now / 1000,
     player,
     boy,
+    celebration,
+    fireworks,
     npcs,
     props,
     memories,

@@ -178,6 +178,40 @@ body,
   transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
+/* New Year message */
+.new-year-message {
+  position: fixed;
+  top: 15vh;
+  left: 0;
+  right: 0;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 0 16px;
+  text-align: center;
+  font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
+  font-size: clamp(26px, 5vw, 50px);
+  font-weight: 700;
+  line-height: 1.3;
+  color: #fff6dc;
+  text-shadow: 0 2px 6px rgba(20, 8, 30, 0.85), 0 0 22px rgba(255, 140, 170, 0.9);
+  pointer-events: none;
+  z-index: 9;
+  animation: new-year-in 0.9s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.new-year-message span:last-child {
+  color: #ffb3c5;
+  animation: pulse-btn 1.6s ease-in-out infinite;
+}
+
+@keyframes new-year-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.7);
+  }
+}
+
 .interact-prompt {
   position: fixed;
   bottom: 64px;
@@ -281,6 +315,8 @@ kbd {
 /* Photo Viewer */
 .photo-card {
   width: min(520px, 94vw);
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
   padding: 24px 22px 20px;
   display: flex;
   flex-direction: column;
@@ -290,6 +326,7 @@ kbd {
 .polaroid-frame {
   /* Shrinks to fit the photo and stays centred, whatever its shape */
   align-self: center;
+  flex-shrink: 0;
   max-width: 100%;
   background: #ffffff;
   padding: 10px 10px 16px;
@@ -310,6 +347,7 @@ kbd {
 }
 
 .photo-meta {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -340,7 +378,12 @@ kbd {
   color: var(--text);
 }
 
+/* Long notes scroll here, so the photo and buttons always stay on screen */
 .photo-meta p {
+  min-height: 44px;
+  overflow-y: auto;
+  touch-action: pan-y;
+  white-space: pre-line;
   font-size: 14.5px;
   line-height: 1.6;
   color: #4d353e;
@@ -604,6 +647,11 @@ kbd {
 }
 
 @media (pointer: coarse), (max-width: 768px) {
+  .new-year-message {
+    /* Below the couple, clear of the minimap and the joystick */
+    top: calc(50vh + 46px);
+  }
+
   .touch-controls {
     display: block;
   }

@@ -1,6 +1,8 @@
+import type { Celebration } from './celebration';
+import type { Fireworks } from './fireworks';
 import { drawNpc, drawNpcSpeech, type Npc } from './npcs';
 import { drawBench, drawCampfire, drawPine, drawTree, ForestSprites } from './scenery';
-import type { Boy, Particle, PhotoMemory, Player, WorldProp } from './types';
+import type { Boy, Particle, PhotoMemory, Player, Pose, WorldProp } from './types';
 import {
   getOceanStartX,
   getSandStartX,
@@ -272,6 +274,8 @@ export class GameRenderer {
     time: number,
     player: Player,
     boy: Boy,
+    celebration: Celebration | null,
+    fireworks: Fireworks,
     npcs: Npc[],
     props: WorldProp[],
     memories: PhotoMemory[],
@@ -328,7 +332,12 @@ export class GameRenderer {
 
     renderables.push({
       y: player.y,
-      draw: (c) => this.drawPlayer(c, player, time),
+      draw: (c) => {
+        c.save();
+        this.applyPose(c, player.x, player.y, player.pose);
+        this.drawPlayer(c, player, time);
+        c.restore();
+      },
     });
 
     renderables.push({
@@ -345,6 +354,7 @@ export class GameRenderer {
       item.draw(ctx);
     }
 
+    if (celebration) this.drawCelebrationHearts(ctx, celebration);
     if (boy.state === 'giving') this.drawLetterHandover(ctx, boy, player);
 
     // Target click indicator
@@ -404,6 +414,8 @@ export class GameRenderer {
     vignette.addColorStop(1, 'rgba(6,10,14,0.42)');
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, viewW, viewH);
+
+    fireworks.draw(ctx, camX, camY, viewW, viewH);
 
     this.drawMiniMap(ctx, viewW, viewH, player, boy, memories, time);
   }
@@ -1011,7 +1023,7 @@ export class GameRenderer {
 
     // Periodic natural eye blink
     const blinkCycle = time % 3.6;
-    const blinking = blinkCycle > 3.45;
+    const blinking = player.pose?.eyesClosed || blinkCycle > 3.45;
 
     ctx.save();
     ctx.translate(player.x, player.y);
@@ -1067,10 +1079,11 @@ export class GameRenderer {
       ctx.restore();
     };
 
-    const armAngle = moving ? Math.sin(walkPhase) * 0.65 : Math.sin(time * 2.4) * 0.12;
+    const armAngle = moving ? Math.sin(walkPhase) * 0.65 : Math.sin(time * 2.4) * 0.12 + (player.pose?.arms ?? 0);
 
     // Back arm (swings opposite to front arm)
-    drawArm(-8.5, -22 - bob, 0.22 + armAngle);
+    // The arm on Ginura's side reaches out to hold his hand
+    drawArm(-8.5, -22 - bob, player.handSide === -1 ? 0.5 : 0.22 + armAngle);
 
     // Flared dress / skirt (subtle hem sway)
     const skirtSway = moving ? Math.cos(walkPhase) * 1.8 : breeze * 0.4;
@@ -1090,7 +1103,7 @@ export class GameRenderer {
     ctx.fill();
 
     // Front arm
-    drawArm(8.5, -22 - bob, -0.22 - armAngle);
+    drawArm(8.5, -22 - bob, player.handSide === 1 ? -0.5 : -0.22 - armAngle);
 
     // Head
     ctx.fillStyle = '#f6d5b8';
@@ -1182,13 +1195,50 @@ export class GameRenderer {
     this.drawEnvelope(ctx, x, y);
   }
 
+  /** Tilts, lifts or twirls whatever is drawn next, around its feet at (x, y). */
+  private applyPose(ctx: CanvasRenderingContext2D, x: number, y: number, pose?: Pose | null): void {
+    if (!pose) return;
+    ctx.translate(x, y - pose.hop);
+    ctx.rotate(pose.lean);
+    ctx.scale(Math.max(0.18, Math.abs(pose.turn)), 1);
+    ctx.translate(-x, -y);
+  }
+
+  private drawCelebrationHearts(ctx: CanvasRenderingContext2D, c: Celebration): void {
+    ctx.save();
+    // Small hearts and notes drifting upwards
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < 8; i++) {
+      const t = (c.time * 0.38 + i / 8) % 1;
+      const x = c.x + Math.sin(i * 2.4 + c.time * 0.9) * (16 + t * 26);
+      const y = c.y - 34 - t * 62;
+      ctx.globalAlpha = Math.sin(t * Math.PI) * 0.9;
+      if (i % 3 === 2 && c.kiss === 0) {
+        ctx.fillStyle = '#ffe08a';
+        ctx.fillText(i % 2 === 0 ? '♪' : '♫', x, y);
+      } else {
+        this.drawHeart(ctx, x, y, 3 + (i % 3));
+      }
+    }
+    // One big heart over the kiss
+    if (c.kiss > 0) {
+      ctx.globalAlpha = c.kiss;
+      this.drawHeart(ctx, c.x, c.y - 62 - c.kiss * 6, 11 * c.kiss + Math.sin(c.time * 7));
+    }
+    ctx.restore();
+  }
+
   private drawBoy(ctx: CanvasRenderingContext2D, boy: Boy, time: number): void {
     ctx.save();
     ctx.translate(boy.x, boy.y);
     if (boy.state === 'crying') {
       this.drawCryingBoy(ctx, time);
     } else {
+      ctx.save();
+      this.applyPose(ctx, 0, 0, boy.pose);
       this.drawSmilingBoy(ctx, boy, time);
+      ctx.restore();
     }
 
     // Name tag below his feet
@@ -1280,7 +1330,13 @@ export class GameRenderer {
 
   /** Standing and smiling, letter in hand until it has been delivered. */
   private drawSmilingBoy(ctx: CanvasRenderingContext2D, boy: Boy, time: number): void {
-    const bob = Math.abs(Math.sin(time * 3)) * 1.6;
+    const pose = boy.pose;
+    const walkPhase = (boy.walkTime ?? 0) * 12;
+    const moving = !pose && boy.moving === true;
+    const stride = moving ? Math.sin(walkPhase + Math.PI) * 4 : 0;
+    const bob = pose ? 0 : moving ? Math.abs(Math.sin(walkPhase)) * 4.2 : Math.abs(Math.sin(time * 3)) * 1.6;
+    const facingLook = boy.facing === 'left' ? -2.4 : boy.facing === 'right' ? 2.4 : 0;
+    const look = pose?.look ?? facingLook;
 
     const glow = ctx.createRadialGradient(0, -20, 4, 0, -20, 50);
     glow.addColorStop(0, `rgba(255, 190, 170, ${0.38 + 0.12 * Math.sin(time * 3)})`);
@@ -1297,11 +1353,11 @@ export class GameRenderer {
 
     // Trousers & shoes
     ctx.fillStyle = '#3b4a63';
-    ctx.fillRect(-6, -13 - bob, 5.2, 13 + bob);
-    ctx.fillRect(0.8, -13 - bob, 5.2, 13 + bob);
+    ctx.fillRect(-6, -13 - bob, 5.2, 13 + bob + Math.min(0, stride));
+    ctx.fillRect(0.8, -13 - bob, 5.2, 13 + bob + Math.min(0, -stride));
     ctx.fillStyle = '#f5f2eb';
-    ctx.fillRect(-7, -2, 6.4, 4);
-    ctx.fillRect(0.6, -2, 6.4, 4);
+    ctx.fillRect(-7, -2 + Math.min(0, stride), 6.4, 4);
+    ctx.fillRect(0.6, -2 + Math.min(0, -stride), 6.4, 4);
 
     const drawArm = (sx: number, angle: number) => {
       ctx.save();
@@ -1319,7 +1375,9 @@ export class GameRenderer {
     };
 
     // Waves while waiting, relaxes afterwards; the other arm holds out the letter
-    drawArm(-8, boy.state === 'waiting' ? 2.5 + Math.sin(time * 9) * 0.35 : 0.25);
+    const swing = 0.25 + (pose?.arms ?? 0) + (moving ? Math.sin(walkPhase) * 0.5 : 0);
+    const leftArm = boy.state === 'waiting' ? 2.5 + Math.sin(time * 9) * 0.35 : swing;
+    drawArm(-8, boy.handSide === -1 ? 0.52 : leftArm);
 
     // Shirt
     ctx.fillStyle = '#4a7fb5';
@@ -1327,7 +1385,7 @@ export class GameRenderer {
     ctx.roundRect(-8.5, -25 - bob, 17, 14, 4);
     ctx.fill();
 
-    drawArm(8, boy.state === 'done' ? -0.25 : -1.1);
+    drawArm(8, boy.handSide === 1 ? -0.52 : boy.state === 'done' ? -swing : -1.1);
 
     // Head & short hair
     ctx.fillStyle = '#f0c8a4';
@@ -1339,28 +1397,37 @@ export class GameRenderer {
     ctx.arc(0, -35.5 - bob, 9.2, Math.PI * 0.97, Math.PI * 0.03);
     ctx.fill();
 
+    if (!pose) this.drawHeart(ctx, 0, -54 + Math.sin(time * 2.5) * 2.5, 5);
+    if (!pose && boy.facing === 'up') {
+      // Walking away from us: only the back of his head shows
+      ctx.fillStyle = '#2f211d';
+      ctx.beginPath();
+      ctx.arc(0, -33.5 - bob, 9, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
     // Blush, happy eyes & big smile
     ctx.fillStyle = 'rgba(229, 115, 138, 0.5)';
     ctx.beginPath();
-    ctx.arc(-5.5, -30 - bob, 2, 0, Math.PI * 2);
-    ctx.arc(5.5, -30 - bob, 2, 0, Math.PI * 2);
+    ctx.arc(-5.5 + look, -30 - bob, 2, 0, Math.PI * 2);
+    ctx.arc(5.5 + look, -30 - bob, 2, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#18202a';
-    if (time % 3.2 > 3.05) {
-      ctx.fillRect(-4.4, -32 - bob, 2.6, 1);
-      ctx.fillRect(1.8, -32 - bob, 2.6, 1);
+    if (pose?.eyesClosed || time % 3.2 > 3.05) {
+      ctx.fillRect(-4.4 + look, -32 - bob, 2.6, 1);
+      ctx.fillRect(1.8 + look, -32 - bob, 2.6, 1);
     } else {
-      ctx.fillRect(-4.1, -33.5 - bob, 2, 2.8);
-      ctx.fillRect(2.1, -33.5 - bob, 2, 2.8);
+      ctx.fillRect(-4.1 + look, -33.5 - bob, 2, 2.8);
+      ctx.fillRect(2.1 + look, -33.5 - bob, 2, 2.8);
     }
     ctx.strokeStyle = '#6b3b3b';
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.arc(0, -29.5 - bob, 3, 0.15, Math.PI - 0.15);
+    ctx.arc(look, -29.5 - bob, 3, 0.15, Math.PI - 0.15);
     ctx.stroke();
 
     if (boy.state === 'waiting') this.drawEnvelope(ctx, 18, -18 - bob);
-    this.drawHeart(ctx, 0, -54 + Math.sin(time * 2.5) * 2.5, 5);
   }
 
   private drawMiniMap(
